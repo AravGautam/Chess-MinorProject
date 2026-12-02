@@ -58,3 +58,7 @@
 git clone https://github.com/MasterOFSnippet/Chess-MinorProject.git
 cd Chess-MinorProject
 
+                                                    -Arav Gautam
+
+
+
