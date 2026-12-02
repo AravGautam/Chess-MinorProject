@@ -47,7 +47,7 @@
 
 ## “Play smart. Think ahead. And always protect your queen.” ♛
 
-                                                    -Arav Gautam
+                                                                                      -Arav Gautam
 
 ---
 
@@ -57,8 +57,6 @@
 ```bash
 git clone https://github.com/MasterOFSnippet/Chess-MinorProject.git
 cd Chess-MinorProject
-
-                                                    -Arav Gautam
 
 
 
