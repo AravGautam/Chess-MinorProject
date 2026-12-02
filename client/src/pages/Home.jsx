@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 
 // ✅ SIMPLE TOAST NOTIFICATION COMPONENT
-const GameInviteToast = ({ show, challenger, gameId, onAccept, onDismiss }) => {
+const GameInviteToast = ({ show, challenger, onAccept, onDismiss }) => {
   if (!show) return null;
 
   return (
@@ -62,13 +62,14 @@ const GameInviteToast = ({ show, challenger, gameId, onAccept, onDismiss }) => {
   );
 };
 
-const CollapsibleGamesSection = ({ games, getGameStatus, navigate, user }) => {
+const DISPLAY_COUNT = 5;
+
+const CollapsibleGamesSection = ({ games, getGameStatus, navigate }) => {
   const [isExpanded, setIsExpanded] = useState(false);
-  const [displayCount, setDisplayCount] = useState(5);
 
   // Show only first 5 games initially, or all if expanded
-  const visibleGames = isExpanded ? games : games.slice(0, displayCount);
-  const hasMoreGames = games.length > displayCount;
+  const visibleGames = isExpanded ? games : games.slice(0, DISPLAY_COUNT);
+  const hasMoreGames = games.length > DISPLAY_COUNT;
 
   return (
     <Card>
@@ -111,14 +112,14 @@ const CollapsibleGamesSection = ({ games, getGameStatus, navigate, user }) => {
             </p>
           </div>
         ) : (
-          <div className="space-y-3 max-h-[600px] overflow-y-auto pr-2">
+          <div className="space-y-3 max-h-[600px] overflow-y-auto overflow-x-hidden pr-2">
             {visibleGames.map((game) => {
               const status = getGameStatus(game);
               return (
                 <div
                   key={game._id}
                   onClick={() => navigate(`/game/${game._id}`)}
-                  className="p-4 rounded-lg border cursor-pointer transition-all hover:shadow-md hover:scale-[1.01] border-[hsl(var(--color-border))] bg-[hsl(var(--color-card))] hover:border-[hsl(var(--color-primary)/0.5)]"
+                  className="p-4 rounded-lg border cursor-pointer transition-colors duration-150 hover:shadow-md border-[hsl(var(--color-border))] bg-[hsl(var(--color-card))] hover:bg-[hsl(var(--color-muted)/0.35)] hover:border-[hsl(var(--color-primary)/0.6)]"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex-1">
@@ -187,6 +188,8 @@ const Home = () => {
   const [showNewGameModal, setShowNewGameModal] = useState(false);
   const [selectedOpponent, setSelectedOpponent] = useState(null);
   const [gameMode, setGameMode] = useState('human');
+  const [botDifficulty, setBotDifficulty] = useState('adaptive');
+  const [preferredColor, setPreferredColor] = useState('random');
   const [searchQuery, setSearchQuery] = useState('');
   const [creatingGame, setCreatingGame] = useState(false);
   const [gameInvite, setGameInvite] = useState({
@@ -237,12 +240,11 @@ const Home = () => {
     const socket = socketService.getSocket();
     
     if (socket) {
-      // Listen for game challenges
-      socket.on('game:new-challenge', (data) => {
+      const handleNewChallenge = (data) => {
         console.log('🎮 Game challenge received:', data);
         
         // Only show if it's for this user
-        if (data.opponentId === user.id) {
+        if (data.opponentId === user?.id) {
           setGameInvite({
             show: true,
             challenger: data.challenger,
@@ -262,10 +264,13 @@ const Home = () => {
             setGameInvite(prev => ({ ...prev, show: false }));
           }, 15000);
         }
-      });
+      };
+
+      // Listen for game challenges
+      socket.on('game:new-challenge', handleNewChallenge);
 
       return () => {
-        socket.off('game:new-challenge');
+        socket.off('game:new-challenge', handleNewChallenge);
       };
     }
   }, [user]);
@@ -356,6 +361,7 @@ const Home = () => {
   const handleOpenModal = useCallback(() => {
     setShowNewGameModal(true);
     setSelectedOpponent(null);
+    setPreferredColor('random');
     setSearchQuery('');
     setError(null);
   }, []);
@@ -363,6 +369,7 @@ const Home = () => {
   const handleCloseModal = useCallback(() => {
     setShowNewGameModal(false);
     setSelectedOpponent(null);
+    setPreferredColor('random');
     setSearchQuery('');
     setGameMode('human');
     setError(null);
@@ -381,9 +388,9 @@ const Home = () => {
 
     let response;
     if (gameMode === 'bot') {
-      response = await gameAPI.createBotGame();
+      response = await gameAPI.createBotGame(botDifficulty, preferredColor);
     } else {
-      response = await gameAPI.createGame(selectedOpponent);
+      response = await gameAPI.createGame(selectedOpponent, preferredColor);
     }
     
     navigate(`/game/${response.data.game._id}`);
@@ -392,7 +399,7 @@ const Home = () => {
     setError(error.response?.data?.message || 'Failed to create game. Please try again.');
     setCreatingGame(false);
   }
-}, [gameMode, selectedOpponent, navigate]);
+}, [gameMode, botDifficulty, preferredColor, selectedOpponent, navigate]);
 
   // HANDLE KEYBOARD SHORTCUTS (✅ UPDATED DEPS)
   const handleKeyDown = useCallback((e) => {
@@ -515,16 +522,16 @@ const Home = () => {
               label: 'Losses', 
               color: 'text-red-500' 
             },
-          ].map(({ title, icon: Icon, value, label, color = '' }, i) => (
+          ].map((stat, i) => (
             <Card key={i} className="hover:shadow-lg transition-shadow">
               <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-sm font-medium">{title}</CardTitle>
-                <Icon className="h-4 w-4 text-[hsl(var(--color-muted-foreground))]" />
+                <CardTitle className="text-sm font-medium">{stat.title}</CardTitle>
+                <stat.icon className="h-4 w-4 text-[hsl(var(--color-muted-foreground))]" />
               </CardHeader>
               <CardContent>
-                <div className={`text-3xl font-bold ${color}`}>{value}</div>
+                <div className={`text-3xl font-bold ${stat.color || ''}`}>{stat.value}</div>
                 <p className="text-xs text-[hsl(var(--color-muted-foreground))]">
-                  {label}
+                  {stat.label}
                 </p>
               </CardContent>
             </Card>
@@ -550,7 +557,6 @@ const Home = () => {
           games={games}
           getGameStatus={getGameStatus}
           navigate={navigate}
-          user={user}
         />
       </div>
 
@@ -559,41 +565,41 @@ const Home = () => {
           ============================================ */}
       {showNewGameModal && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(0,0,0,0.7)] backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
           onClick={(e) => {
             if (e.target === e.currentTarget) handleCloseModal();
           }}
         >
-          {/* ✅ FLEX LAYOUT: Sticky Header + Scrollable Content + Sticky Footer */}
-          <Card className="w-full max-w-2xl flex flex-col max-h-[90vh]">
+          {/* ✅ FLEX LAYOUT: Sticky Header + Bounded Scrollable Content + Sticky Footer */}
+          <Card className="w-full max-w-xl flex flex-col max-h-[86vh] overflow-hidden rounded-2xl shadow-2xl border border-[hsl(var(--color-border))]">
             
             {/* ============================================
                 STICKY HEADER
                 ============================================ */}
-            <CardHeader className="flex-shrink-0 border-b border-[hsl(var(--color-border))]">
+            <CardHeader className="flex-shrink-0 px-5 py-4 border-b border-[hsl(var(--color-border))]">
               <div className="flex items-center justify-between">
-                <CardTitle>Start New Game</CardTitle>
+                <CardTitle className="text-xl">Start New Game</CardTitle>
                 <button
                   onClick={handleCloseModal}
-                  className="text-2xl hover:opacity-70 transition"
+                  className="p-1.5 rounded-lg text-[hsl(var(--color-muted-foreground))] hover:text-[hsl(var(--color-foreground))] hover:bg-[hsl(var(--color-muted)/0.6)] transition"
                   aria-label="Close modal"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <CardDescription>
+              <CardDescription className="text-xs sm:text-sm">
                 Choose your opponent {gameMode === 'bot' ? '(AI)' : '(Human)'} • Press ESC to close
               </CardDescription>
             </CardHeader>
 
             {/* ============================================
-                SCROLLABLE CONTENT
+                CONTENT
                 ============================================ */}
-            <CardContent className="flex-1 overflow-y-auto p-6">
+            <CardContent className="flex-1 min-h-0 flex flex-col overflow-hidden p-5">
               
               {/* Error Display */}
               {error && (
-                <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/50 flex items-start gap-3">
+                <div className="mb-3 p-3 rounded-lg bg-red-500/10 border border-red-500/50 flex items-start gap-3 shrink-0">
                   <AlertCircle className="h-5 w-5 text-red-500 flex-shrink-0 mt-0.5" />
                   <div className="flex-1">
                     <p className="text-sm font-medium text-red-500">{error}</p>
@@ -608,14 +614,14 @@ const Home = () => {
               )}
 
               {/* Game Mode Toggle */}
-              <div className="flex gap-4 mb-6">
+              <div className="grid grid-cols-2 gap-3 mb-4 shrink-0">
                 <Button
                   variant={gameMode === 'human' ? 'default' : 'outline'}
                   onClick={() => {
                     setGameMode('human');
                     setSelectedOpponent(null);
                   }}
-                  className="flex-1"
+                  className="w-full"
                   disabled={creatingGame}
                 >
                   <User className="mr-2 h-4 w-4" />
@@ -627,7 +633,7 @@ const Home = () => {
                     setGameMode('bot');
                     setSelectedOpponent(null);
                   }}
-                  className="flex-1"
+                  className="w-full"
                   disabled={creatingGame}
                 >
                   <Bot className="mr-2 h-4 w-4" />
@@ -635,27 +641,84 @@ const Home = () => {
                 </Button>
               </div>
 
+              {/* Side / Color Preference (White, Random, Black) */}
+              <div className="mb-4 shrink-0">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-[hsl(var(--color-muted-foreground))]">
+                    Play As
+                  </span>
+                  {preferredColor === 'random' && (
+                    <span className="text-[11px] text-[hsl(var(--color-muted-foreground))] truncate">
+                      Auto-switches after 3 same-color random games
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'white', label: '⚪ White' },
+                    { id: 'random', label: '🎲 Random' },
+                    { id: 'black', label: '⚫ Black' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPreferredColor(opt.id)}
+                      disabled={creatingGame}
+                      className={`py-2 px-3 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
+                        preferredColor === opt.id
+                          ? 'border-[hsl(var(--color-primary))] bg-[hsl(var(--color-primary)/0.14)] text-[hsl(var(--color-primary))]'
+                          : 'border-[hsl(var(--color-border))] hover:border-[hsl(var(--color-primary)/0.5)] bg-[hsl(var(--color-muted)/0.2)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Bot Mode View */}
               {gameMode === 'bot' ? (
-                <div className="text-center py-8">
-                  <Bot className="h-16 w-16 mx-auto mb-4 text-[hsl(var(--color-primary))] animate-pulse" />
-                  <p className="text-lg font-semibold mb-2">
-                    Play against Stockfish Engine
-                  </p>
-                  <p className="text-[hsl(var(--color-muted-foreground))]">
-                    Difficulty adjusts based on your rating ({user?.rating})
-                  </p>
-                  <div className="mt-4 p-3 rounded-lg bg-[hsl(var(--color-muted)/0.3)]">
-                    <p className="text-sm text-[hsl(var(--color-muted-foreground))]">
-                      💡 <strong>Tip:</strong> The AI thinks for 1-2 seconds before each move
+                <div className="flex-1 min-h-0 overflow-y-auto text-center py-4 space-y-4">
+                  <div>
+                    <Bot className="h-12 w-12 mx-auto mb-2 text-[hsl(var(--color-primary))] animate-pulse" />
+                    <p className="text-base font-semibold mb-1">
+                      Play against Stockfish 19
                     </p>
+                    <p className="text-xs sm:text-sm text-[hsl(var(--color-muted-foreground))]">
+                      Choose a difficulty level or adapt automatically to your rating ({user?.rating})
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-left">
+                    {[
+                      { id: 'adaptive', label: 'Adaptive', desc: `Matches ${user?.rating ?? 300}` },
+                      { id: 'easy', label: 'Easy', desc: '~800 ELO' },
+                      { id: 'medium', label: 'Medium', desc: '~1500 ELO' },
+                      { id: 'hard', label: 'Hard', desc: '~2100 ELO' },
+                      { id: 'master', label: 'Master', desc: 'Max Strength' }
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setBotDifficulty(opt.id)}
+                        disabled={creatingGame}
+                        className={`p-2.5 rounded-lg border transition-colors text-center cursor-pointer ${
+                          botDifficulty === opt.id
+                            ? 'border-[hsl(var(--color-primary))] bg-[hsl(var(--color-primary)/0.14)]'
+                            : 'border-[hsl(var(--color-border))] hover:border-[hsl(var(--color-primary)/0.5)]'
+                        }`}
+                      >
+                        <div className="text-sm font-semibold">{opt.label}</div>
+                        <div className="text-xs text-[hsl(var(--color-muted-foreground))]">{opt.desc}</div>
+                      </button>
+                    ))}
                   </div>
                 </div>
               ) : (
                 /* Human Mode View */
-                <>
+                <div className="flex-1 min-h-0 flex flex-col">
                   {/* ✅ SEARCH BAR */}
-                  <div className="mb-4 relative">
+                  <div className="mb-3 relative shrink-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--color-muted-foreground))]" />
                     <Input
                       type="text"
@@ -678,8 +741,8 @@ const Home = () => {
                   </div>
 
                   {/* Results Count */}
-                  <div className="mb-3 flex items-center justify-between">
-                    <span className="text-sm text-[hsl(var(--color-muted-foreground))]">
+                  <div className="mb-2 flex items-center justify-between shrink-0">
+                    <span className="text-xs sm:text-sm text-[hsl(var(--color-muted-foreground))]">
                       {filteredUsers.length === 0 ? (
                         <span className="text-orange-500">No players found</span>
                       ) : (
@@ -695,13 +758,13 @@ const Home = () => {
                     )}
                   </div>
 
-                  {/* ✅ SCROLLABLE PLAYER LIST (max-height with overflow) */}
-                  <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2">
+                  {/* ✅ BOUNDED SCROLLABLE PLAYER LIST */}
+                  <div className="flex-1 min-h-[150px] overflow-y-auto overflow-x-hidden space-y-2.5 pr-1">
                     {filteredUsers.length === 0 ? (
-                      <div className="text-center py-12">
-                        <Search className="h-12 w-12 mx-auto mb-3 text-[hsl(var(--color-muted-foreground))]" />
-                        <p className="text-lg font-medium mb-1">No matches found</p>
-                        <p className="text-sm text-[hsl(var(--color-muted-foreground))]">
+                      <div className="text-center py-8">
+                        <Search className="h-10 w-10 mx-auto mb-2 text-[hsl(var(--color-muted-foreground))]" />
+                        <p className="text-base font-medium mb-1">No matches found</p>
+                        <p className="text-xs sm:text-sm text-[hsl(var(--color-muted-foreground))]">
                           Try a different search term or{' '}
                           <button 
                             onClick={() => setSearchQuery('')}
@@ -713,24 +776,25 @@ const Home = () => {
                       </div>
                     ) : (
                       filteredUsers.map((opponent) => {
-                        const isBusy = isPlayerBusy(opponent, games);
+                        const isBusy = opponent.isBusy ?? isPlayerBusy(opponent, games);
+                        const isSelected = selectedOpponent === opponent._id && !isBusy;
                         
                         return (
                           <div
                             key={opponent._id}
                             onClick={() => !creatingGame && !isBusy && setSelectedOpponent(opponent._id)}
-                            className={`p-4 rounded-lg border-2 transition-all ${
+                            className={`p-3.5 rounded-xl border transition-colors ${
                               isBusy
-                                ? 'border-orange-500/50 bg-orange-500/5 cursor-not-allowed opacity-60'
-                                : selectedOpponent === opponent._id
-                                ? 'border-[hsl(var(--color-primary))] bg-[hsl(var(--color-primary)/0.1)] scale-[1.02] shadow-md cursor-pointer'
-                                : 'border-[hsl(var(--color-border))] hover:border-[hsl(var(--color-primary)/0.5)] hover:shadow-sm cursor-pointer'
+                                ? 'border-orange-500/40 bg-orange-500/5 cursor-not-allowed opacity-60'
+                                : isSelected
+                                ? 'border-[hsl(var(--color-primary))] bg-[hsl(var(--color-primary)/0.12)] ring-1 ring-[hsl(var(--color-primary)/0.4)] cursor-pointer'
+                                : 'border-[hsl(var(--color-border))] hover:border-[hsl(var(--color-primary)/0.5)] bg-[hsl(var(--color-muted)/0.18)] cursor-pointer'
                             } ${creatingGame && !isBusy ? 'opacity-50 cursor-not-allowed' : ''}`}
                           >
-                            <div className="flex items-center justify-between">
-                              <div className="flex-1">
-                                <div className="font-semibold text-lg flex items-center gap-2 flex-wrap">
-                                  {opponent.username}
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-base flex items-center gap-2 flex-wrap">
+                                  <span className="truncate">{opponent.username}</span>
                                   
                                   {/* Busy indicator */}
                                   {isBusy && (
@@ -754,8 +818,9 @@ const Home = () => {
                                   )}
                                 </div>
                                 
-                                <div className="text-sm text-[hsl(var(--color-muted-foreground))] mt-1">
-                                  ⭐ Rating: <strong>{opponent.rating}</strong> • {opponent.gamesPlayed} games
+                                <div className="text-xs sm:text-sm text-[hsl(var(--color-muted-foreground))] mt-0.5">
+                                  ⭐ Rating: <strong>{opponent.rating}</strong> • {opponent.gamesPlayed}{' '}
+                                  {opponent.gamesPlayed === 1 ? 'game' : 'games'}
                                 </div>
                                 
                                 {/* Busy message */}
@@ -766,8 +831,8 @@ const Home = () => {
                                 )}
                               </div>
                               
-                              {selectedOpponent === opponent._id && !isBusy && (
-                                <div className="text-2xl text-[hsl(var(--color-primary))]">
+                              {isSelected && (
+                                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--color-primary))] text-[hsl(var(--color-primary-foreground))] text-sm font-bold">
                                   ✓
                                 </div>
                               )}
@@ -780,20 +845,20 @@ const Home = () => {
 
                   {/* Helpful Hints */}
                   {users.length === 0 && (
-                    <div className="mt-4 p-3 rounded-lg bg-[hsl(var(--color-muted)/0.3)]">
+                    <div className="mt-3 p-3 rounded-lg bg-[hsl(var(--color-muted)/0.3)] shrink-0">
                       <p className="text-sm text-center text-[hsl(var(--color-muted-foreground))]">
                         👥 No other players available. Invite friends to join!
                       </p>
                     </div>
                   )}
-                </>
+                </div>
               )}
             </CardContent>
 
             {/* ============================================
                 STICKY FOOTER
                 ============================================ */}
-            <div className="flex-shrink-0 p-6 border-t border-[hsl(var(--color-border))] bg-[hsl(var(--color-card))]">
+            <div className="flex-shrink-0 px-5 py-4 border-t border-[hsl(var(--color-border))] bg-[hsl(var(--color-card))]">
               <div className="flex gap-3">
                 <Button
                   variant="outline"

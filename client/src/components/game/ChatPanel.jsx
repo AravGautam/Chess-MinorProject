@@ -15,9 +15,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { MessageCircle, Send } from 'lucide-react';
 import socketService from '../../services/socketService';
-import axios from 'axios';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+import api from '../../services/api';
 
 const ChatPanel = ({ gameId, currentUser }) => {
   const [messages, setMessages] = useState([]);
@@ -39,10 +37,7 @@ const ChatPanel = ({ gameId, currentUser }) => {
 
   const loadChatHistory = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/messages/${gameId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await api.get(`/messages/${gameId}`);
       setMessages(response.data.messages || []);
       setLoading(false);
       // Only scroll on initial load, not every time

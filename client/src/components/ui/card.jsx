@@ -13,7 +13,6 @@ const Card = React.forwardRef(({ className, ...props }, ref) => (
       shadow-[0_4px_20px_hsl(var(--color-border)/0.15)]
       transition-all duration-300
       hover:shadow-[0_6px_24px_hsl(var(--color-border)/0.25)]
-      hover:scale-[1.01]
       `,
       className
     )}

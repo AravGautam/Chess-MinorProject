@@ -9,6 +9,7 @@
  */
 
 import { io } from 'socket.io-client';
+import { SOCKET_URL } from './api';
 
 class SocketService {
   constructor() {
@@ -16,44 +17,18 @@ class SocketService {
     this.connected = false;
   }
 
-  // ADDED TIMEOUT EVENT LISTENERS
-  /**
-   * Listen for timeout warnings
-   */
-  onTimeoutWarning(callback) {
-    if (!this.socket) return;
-    this.socket.on('game:timeout-warning', callback);
-  }
-
-  /**
-   * Listen for game timeout
-   */
-  onGameTimeout(callback) {
-    if (!this.socket) return;
-    this.socket.on('game:timeout', callback);
-  }
-
-  /**
-   * Remove timeout listeners
-   */
-  removeTimeoutListeners() {
-    if (!this.socket) return;
-    this.socket.off('game:timeout-warning');
-    this.socket.off('game:timeout');
-  }
-
   /**
    * Initialize socket connection
    * @param {string} token - JWT auth token
    */
   connect(token) {
-    if (this.socket?.connected) {
-      console.log('Socket already connected');
-      return;
+    if (this.socket) {
+      if (!this.socket.connected) {
+        this.socket.auth = { token };
+        this.socket.connect();
+      }
+      return this.socket;
     }
-
-    const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-    const SOCKET_URL = API_URL.replace('/api', '');
 
     console.log('🔌 Connecting to Socket.IO:', SOCKET_URL);
 
@@ -163,35 +138,11 @@ class SocketService {
   }
 
   /**
-   * Listen for game state updates (from REST API broadcasts)
+   * Listen for initial/updated game state on room join
    */
-  onGameStateUpdate(callback) {
+  onGameState(callback) {
     if (!this.socket) return;
-    this.socket.on('game:state-update', callback);
-  }
-
-  /**
-   * Listen for player joined
-   */
-  onPlayerJoined(callback) {
-    if (!this.socket) return;
-    this.socket.on('game:player-joined', callback);
-  }
-
-  /**
-   * Listen for player left
-   */
-  onPlayerLeft(callback) {
-    if (!this.socket) return;
-    this.socket.on('game:player-left', callback);
-  }
-
-  /**
-   * Listen for player disconnected
-   */
-  onPlayerDisconnected(callback) {
-    if (!this.socket) return;
-    this.socket.on('game:player-disconnected', callback);
+    this.socket.on('game:state', callback);
   }
 
   // ============================================
@@ -239,28 +190,8 @@ class SocketService {
   }
 
   // ============================================
-  // USER EVENTS
-  // ============================================
-
-  /**
-   * Listen for online users count
-   */
-  onUsersCount(callback) {
-    if (!this.socket) return;
-    this.socket.on('users:count', callback);
-  }
-
-  // ============================================
   // CLEANUP
   // ============================================
-
-  /**
-   * Remove all listeners (call on component unmount)
-   */
-  removeAllListeners() {
-    if (!this.socket) return;
-    this.socket.removeAllListeners();
-  }
 
   /**
    * Remove specific listener

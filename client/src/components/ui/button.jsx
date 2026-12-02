@@ -27,11 +27,15 @@ const Button = React.forwardRef(
         case "ghost":
           return {
             backgroundColor: "transparent",
+            borderColor: "transparent",
+            boxShadow: "none",
             color: "hsl(var(--color-foreground))",
           }
         case "link":
           return {
             backgroundColor: "transparent",
+            borderColor: "transparent",
+            boxShadow: "none",
             color: "hsl(var(--color-primary))",
             textDecoration: "underline",
           }

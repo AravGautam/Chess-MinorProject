@@ -35,6 +35,13 @@ exports.protect = async (req, res, next) => {
       });
     }
 
+    if (req.user.isSuspended) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been suspended by an administrator'
+      });
+    }
+
     next();
   } catch (error) {
     return res.status(401).json({

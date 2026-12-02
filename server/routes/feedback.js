@@ -4,15 +4,30 @@
 
 const express = require('express');
 const router = express.Router();
+const jwt = require('jsonwebtoken');
 const Feedback = require('../models/Feedback');
+const User = require('../models/User');
 const { protect } = require('../middleware/auth');
+
+const optionalAuth = async (req, _res, next) => {
+  try {
+    if (req.headers.authorization?.startsWith('Bearer')) {
+      const token = req.headers.authorization.split(' ')[1];
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      req.user = await User.findById(decoded.id);
+    }
+  } catch (_) {
+    // Ignore invalid/expired optional auth on public feedback route
+  }
+  next();
+};
 
 /**
  * @desc    Submit feedback
  * @route   POST /api/feedback
- * @access  Public
+ * @access  Public (attaches user if authenticated)
  */
-router.post('/', async (req, res) => {
+router.post('/', optionalAuth, async (req, res) => {
   try {
     const { type, title, description, email } = req.body;
 

@@ -6,6 +6,7 @@ const cors = require('cors');
 const connectDB = require('./config/db');
 const socketHandler = require('./socket/socketHandler');
 const TimeoutService = require('./services/timeoutService');
+const { stopStockfish } = require('./services/stockfishService');
 
 // Load env vars
 dotenv.config();
@@ -14,6 +15,7 @@ dotenv.config();
 connectDB();
 
 const app = express();
+app.set('trust proxy', 1);
 
 // CREATE HTTP SERVER (NEEDED FOR SOCKET.IO)
 
@@ -63,6 +65,7 @@ app.use('/api/game', require('./routes/game'));
 app.use('/api/users', require('./routes/user'));
 app.use('/api/messages', require('./routes/messages')); 
 app.use('/api/feedback', require('./routes/feedback'));
+app.use('/api/admin', require('./routes/admin'));
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -102,6 +105,7 @@ server.listen(PORT, () => {
 process.on('SIGTERM', () => {
   console.log('SIGTERM signal received: closing HTTP server');
   timeoutService.stop();
+  stopStockfish();
   server.close(() => {
     console.log('HTTP server closed');
   });
@@ -110,6 +114,7 @@ process.on('SIGTERM', () => {
 process.on('SIGINT', () => {
   console.log('SIGINT signal received: closing HTTP server');
   timeoutService.stop();
+  stopStockfish();
   server.close(() => {
     console.log('HTTP server closed');
     process.exit(0);

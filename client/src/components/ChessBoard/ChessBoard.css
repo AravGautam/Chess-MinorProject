@@ -2,7 +2,7 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 24px;
+  padding: 12px 4px;
 }
 
 .chess-board {
@@ -56,15 +56,67 @@
   background-color: #b58863;
 }
 
+.square.last-move-from {
+  box-shadow: inset 0 0 0 100px rgba(250, 204, 21, 0.34);
+}
+
+.square.last-move-to {
+  box-shadow: inset 0 0 0 100px rgba(250, 204, 21, 0.52), inset 0 0 0 2px rgba(234, 179, 8, 0.9);
+}
+
+.square.suggested-from {
+  box-shadow: inset 0 0 0 100px rgba(16, 185, 129, 0.36), inset 0 0 0 2px rgba(16, 185, 129, 0.85);
+}
+
+.square.suggested-to {
+  box-shadow: inset 0 0 0 100px rgba(16, 185, 129, 0.54), inset 0 0 0 3px rgba(52, 211, 153, 0.95);
+}
+
 .square.selected {
   background-color: #baca44 !important;
   box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.4);
   border: 2px solid hsl(var(--color-primary));
 }
 
+.square.premove-square {
+  background-color: rgba(99, 102, 241, 0.55) !important;
+  box-shadow: inset 0 0 12px rgba(67, 56, 202, 0.55);
+}
+
 .square.disabled {
   cursor: not-allowed;
   opacity: 0.85;
+}
+
+.square.can-premove {
+  cursor: pointer;
+}
+
+/* Legal move & premove target indicators */
+.move-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background-color: rgba(20, 83, 45, 0.45);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.move-dot.premove-dot {
+  background-color: rgba(99, 102, 241, 0.55);
+}
+
+.capture-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 5px solid rgba(20, 83, 45, 0.5);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.capture-ring.premove-ring {
+  border-color: rgba(99, 102, 241, 0.65);
 }
 
 .piece {
@@ -128,6 +180,31 @@
   
   .piece {
     font-size: 36px;
+  }
+
+  .move-dot {
+    width: 16px;
+    height: 16px;
+  }
+
+  .capture-ring {
+    border-width: 3px;
+  }
+}
+
+@media (max-width: 500px) {
+  .square {
+    width: 40px;
+    height: 40px;
+  }
+
+  .piece {
+    font-size: 28px;
+  }
+
+  .move-dot {
+    width: 12px;
+    height: 12px;
   }
 }
 

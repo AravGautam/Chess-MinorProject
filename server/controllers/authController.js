@@ -1,6 +1,12 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 
+const SKILL_LEVEL_RATINGS = {
+  beginner: 300,
+  intermediate: 1100,
+  advanced: 1500
+};
+
 // Generate JWT Token
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET, {
@@ -13,7 +19,17 @@ const generateToken = (id) => {
 // @access  Public
 exports.register = async (req, res) => {
   try {
-    const { username, email, password } = req.body;
+    const { username, email, password, skillLevel } = req.body;
+
+    const normalizedLevel = typeof skillLevel === 'string' ? skillLevel.toLowerCase().trim() : '';
+    const startingRating = SKILL_LEVEL_RATINGS[normalizedLevel];
+
+    if (!startingRating) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an experience level (beginner, intermediate, or advanced)'
+      });
+    }
 
     // Check if user already exists
     const userExists = await User.findOne({ $or: [{ email }, { username }] });
@@ -25,11 +41,12 @@ exports.register = async (req, res) => {
       });
     }
 
-    // Create user
+    // Create user with chosen starting ELO
     const user = await User.create({
       username,
       email,
-      password
+      password,
+      rating: startingRating
     });
 
     // Generate token
@@ -86,6 +103,13 @@ exports.login = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: 'Invalid credentials'
+      });
+    }
+
+    if (user.isSuspended) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been suspended by an administrator'
       });
     }
 

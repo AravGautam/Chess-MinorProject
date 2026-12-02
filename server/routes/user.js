@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
+const Game = require('../models/Game');
 const { protect } = require('../middleware/auth');
 
 // @desc    Get all users (for finding opponents)
@@ -9,14 +10,29 @@ const { protect } = require('../middleware/auth');
 router.get('/', protect, async (req, res) => {
   try {
     // Exclude current user from list
-    const users = await User.find({ _id: { $ne: req.user.id } })
-      .select('username rating gamesPlayed wins losses draws')
-      .sort({ rating: -1 }); // Sort by rating
+    const [users, activeGames] = await Promise.all([
+      User.find({ _id: { $ne: req.user.id }, isSuspended: { $ne: true } })
+        .select('username rating gamesPlayed wins losses draws')
+        .sort({ rating: -1 })
+        .lean(),
+      Game.find({ status: 'active' }).select('players').lean()
+    ]);
+
+    const busyUserIds = new Set();
+    for (const game of activeGames) {
+      if (game.players?.white) busyUserIds.add(game.players.white.toString());
+      if (game.players?.black) busyUserIds.add(game.players.black.toString());
+    }
+
+    const usersWithStatus = users.map((u) => ({
+      ...u,
+      isBusy: busyUserIds.has(u._id.toString())
+    }));
 
     res.status(200).json({
       success: true,
-      count: users.length,
-      users
+      count: usersWithStatus.length,
+      users: usersWithStatus
     });
   } catch (error) {
     res.status(500).json({

@@ -9,7 +9,8 @@ const {
   resignGame,
   abortGame,        
   createBotGame,
-  makeBotMove
+  makeBotMove,
+  analyzeGamePosition
 } = require('../controllers/gameController');
 const { protect } = require('../middleware/auth');
 
@@ -25,5 +26,6 @@ router.post('/:id/move', makeMove);
 router.post('/:id/move-bot', makeBotMove);
 router.post('/:id/resign', resignGame);
 router.post('/:id/abort', abortGame);
+router.post('/:id/analyze', analyzeGamePosition);
 
 module.exports = router;

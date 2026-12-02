@@ -79,14 +79,6 @@ class TimeoutService {
   }
 
   /**
-   * Clear warnings for a game (called after a move is made)
-   */
-  clearWarningsForGame(gameId) {
-    this.io.to(gameId.toString()).emit('game:timeout-warning-cleared');
-    console.log(`✅ Timeout warnings cleared for game ${gameId}`);
-  }
-
-  /**
    * Send warning to inactive player
    */
   async sendWarning(game) {
@@ -173,6 +165,13 @@ class TimeoutService {
           }
         });
 
+        if (game.players.white) {
+          this.io.to(`user:${game.players.white._id}`).emit('active-games:changed');
+        }
+        if (game.players.black) {
+          this.io.to(`user:${game.players.black._id}`).emit('active-games:changed');
+        }
+
         console.log(`✅ Game ${game._id} ended as DRAW (early abandonment)`);
         return;
       }
@@ -243,6 +242,9 @@ class TimeoutService {
           endedAt: game.endedAt
         }
       });
+
+      this.io.to(`user:${winnerId}`).emit('active-games:changed');
+      this.io.to(`user:${loserId}`).emit('active-games:changed');
 
       console.log(`✅ Game ${game._id} ended by timeout - ${winningPlayer} wins`);
     } catch (error) {

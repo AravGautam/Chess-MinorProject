@@ -1,17 +1,41 @@
 // client/src/pages/Game.jsx - FIXED VERSION
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import { gameAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import socketService from '../services/socketService';
 import ChessBoard from '../components/ChessBoard/ChessBoard';
+import EvalBar from '../components/ChessBoard/EvalBar';
 import ChatPanel from '../components/game/ChatPanel';
+import ConfirmModal from '../components/common/ConfirmModal';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
-import { Trophy, Clock, Target, Flag, Bot, User, AlertCircle, AlertTriangle, XCircle, Loader2, Wifi, WifiOff } from 'lucide-react';
+import {
+  Trophy,
+  Clock,
+  Target,
+  Flag,
+  Bot,
+  User,
+  AlertCircle,
+  AlertTriangle,
+  XCircle,
+  Loader2,
+  Wifi,
+  WifiOff,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Sparkles,
+  GitBranch,
+  RotateCcw,
+  Trash2,
+  Play
+} from 'lucide-react';
 
 // ============================================
 // 🎯 ENHANCED GAME OVER MODAL
@@ -128,39 +152,6 @@ const GameOverModal = ({ show, winner, reason, onClose, onDismiss, gameStats }) 
   );
 };
 
-const ResignationToast = ({ show, resignedPlayer, onComplete }) => {
-  useEffect(() => {
-    if (show) {
-      // Auto-dismiss after 2 seconds
-      const timer = setTimeout(() => {
-        onComplete();
-      }, 2000);
-
-      return () => clearTimeout(timer);
-    }
-  }, [show, onComplete]);
-
-  if (!show) return null;
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center pointer-events-none">
-      <div className="animate-in zoom-in-50 duration-500">
-        <div className="bg-gradient-to-r from-yellow-500/20 to-green-500/20 border-4 border-green-500 rounded-2xl p-8 shadow-2xl backdrop-blur-md">
-          <div className="text-center space-y-3">
-            <div className="text-7xl animate-bounce">🏳️</div>
-            <div className="text-3xl font-bold text-green-500">
-              {resignedPlayer} Resigned!
-            </div>
-            <div className="text-xl text-[hsl(var(--color-foreground))]">
-              Victory is yours! 🎉
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
 // ============================================
 // 🛠️ UTILITY FUNCTIONS
 // ============================================
@@ -208,6 +199,33 @@ const getGameStats = (game) => {
   };
 };
 
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+const buildMainLineSnapshots = (moves) => {
+  const snapshots = [{ fen: START_FEN, move: null, san: null }];
+  if (!Array.isArray(moves) || moves.length === 0) return snapshots;
+  try {
+    const replay = new Chess();
+    for (const san of moves) {
+      const m = replay.move(san);
+      if (!m) break;
+      snapshots.push({
+        fen: replay.fen(),
+        move: { from: m.from, to: m.to },
+        san: m.san
+      });
+    }
+  } catch {
+    // Keep snapshots built so far
+  }
+  return snapshots;
+};
+
+const getLastMoveFromMoves = (moves) => {
+  const snapshots = buildMainLineSnapshots(moves);
+  return snapshots[snapshots.length - 1]?.move || null;
+};
+
 const Game = () => { 
   const { gameId } = useParams();
   const navigate = useNavigate();
@@ -216,13 +234,16 @@ const Game = () => {
   const [game, setGame] = useState(null);
   const [chess] = useState(new Chess());
   const [position, setPosition] = useState('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  const [lastMove, setLastMove] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [actionError, setActionError] = useState(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [botThinking, setBotThinking] = useState(false);
   const [timeoutWarning, setTimeoutWarning] = useState(null);
   const [remainingTime, setRemainingTime] = useState(null);
   const [isResigning, setIsResigning] = useState(false);
+  const [confirmAction, setConfirmAction] = useState(null); // 'resign' | 'abort' | null
   
   // ✅ CENTRALIZED GAME OVER STATE
   const [gameOverModal, setGameOverModal] = useState({
@@ -231,9 +252,197 @@ const Game = () => {
     reason: ''
   });
 
-  const [showResignationToast, setShowResignationToast] = useState(false);
-  const [resignedPlayerName, setResignedPlayerName] = useState('');
   const [hasReviewedGame, setHasReviewedGame] = useState(false);
+  const hasReviewedRef = useRef(false);
+  const [reviewPly, setReviewPly] = useState(0);
+  const [branchOriginPly, setBranchOriginPly] = useState(null);
+  const [branchSnapshots, setBranchSnapshots] = useState([]);
+  const [branchPly, setBranchPly] = useState(-1);
+  const [analysis, setAnalysis] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState(null);
+  const gameRef = useRef(null);
+  const latestReviewFenRef = useRef(null);
+
+  const isReviewMode = Boolean(game && game.status !== 'active');
+  const mainLineSnapshots = useMemo(() => buildMainLineSnapshots(game?.moves), [game?.moves]);
+
+  useEffect(() => {
+    gameRef.current = game;
+  }, [game]);
+
+  // Keep reviewPly synced to end of game when entering review mode
+  useEffect(() => {
+    if (game && game.status !== 'active') {
+      setReviewPly(mainLineSnapshots.length - 1);
+      setBranchOriginPly(null);
+      setBranchSnapshots([]);
+      setBranchPly(-1);
+      setAnalysis(null);
+      setAnalysisError(null);
+    }
+  }, [game, mainLineSnapshots.length]);
+
+  const isInBranch = branchOriginPly !== null;
+
+  const activeReviewSnapshot = useMemo(() => {
+    if (!isReviewMode) return null;
+    if (isInBranch && branchPly >= 0 && branchSnapshots[branchPly]) {
+      return branchSnapshots[branchPly];
+    }
+    const safePly = Math.max(0, Math.min(mainLineSnapshots.length - 1, reviewPly));
+    return mainLineSnapshots[safePly] || { fen: START_FEN, move: null, san: null };
+  }, [isReviewMode, isInBranch, branchPly, branchSnapshots, mainLineSnapshots, reviewPly]);
+
+  const displayedPosition = isReviewMode && activeReviewSnapshot ? activeReviewSnapshot.fen : position;
+  const displayedLastMove = isReviewMode && activeReviewSnapshot ? activeReviewSnapshot.move : lastMove;
+
+  const goToMainPly = useCallback((targetPly) => {
+    const clamped = Math.max(0, Math.min(mainLineSnapshots.length - 1, targetPly));
+    setBranchOriginPly(null);
+    setBranchSnapshots([]);
+    setBranchPly(-1);
+    setReviewPly(clamped);
+    setAnalysis(null);
+    setAnalysisError(null);
+  }, [mainLineSnapshots.length]);
+
+  const handleReviewStepBack = useCallback(() => {
+    if (!isReviewMode) return;
+    setAnalysis(null);
+    setAnalysisError(null);
+    if (isInBranch) {
+      if (branchPly > 0) {
+        setBranchPly(branchPly - 1);
+      } else {
+        setBranchPly(-1);
+        setReviewPly(branchOriginPly);
+      }
+      return;
+    }
+    setReviewPly((prev) => Math.max(0, prev - 1));
+  }, [isReviewMode, isInBranch, branchPly, branchOriginPly]);
+
+  const handleReviewStepForward = useCallback(() => {
+    if (!isReviewMode) return;
+    setAnalysis(null);
+    setAnalysisError(null);
+    if (isInBranch) {
+      if (branchPly < branchSnapshots.length - 1) {
+        setBranchPly(branchPly + 1);
+      }
+      return;
+    }
+    setReviewPly((prev) => Math.min(mainLineSnapshots.length - 1, prev + 1));
+  }, [isReviewMode, isInBranch, branchPly, branchSnapshots.length, mainLineSnapshots.length]);
+
+  const handleDeleteBranchAndReturn = useCallback(() => {
+    if (!isInBranch) return;
+    const origin = branchOriginPly;
+    setBranchOriginPly(null);
+    setBranchSnapshots([]);
+    setBranchPly(-1);
+    setReviewPly(origin);
+    setAnalysis(null);
+    setAnalysisError(null);
+  }, [isInBranch, branchOriginPly]);
+
+  const handleReviewMove = useCallback((from, to, promotion = 'q') => {
+    if (!isReviewMode || !activeReviewSnapshot) return;
+
+    try {
+      const reviewChess = new Chess(activeReviewSnapshot.fen);
+      const played = reviewChess.move({ from, to, promotion });
+      if (!played) return;
+
+      const nextSnap = {
+        fen: reviewChess.fen(),
+        move: { from: played.from, to: played.to },
+        san: played.san
+      };
+
+      if (!isInBranch) {
+        setBranchOriginPly(reviewPly);
+        setBranchSnapshots([nextSnap]);
+        setBranchPly(0);
+      } else {
+        const nextBranch = [...branchSnapshots.slice(0, branchPly + 1), nextSnap];
+        setBranchSnapshots(nextBranch);
+        setBranchPly(nextBranch.length - 1);
+      }
+
+      setAnalysis(null);
+      setAnalysisError(null);
+    } catch (err) {
+      console.error('Review move failed:', err);
+    }
+  }, [isReviewMode, activeReviewSnapshot, isInBranch, reviewPly, branchSnapshots, branchPly]);
+
+  const handleAnalyzePosition = async () => {
+    if (!isReviewMode || !activeReviewSnapshot) return;
+    const targetFen = activeReviewSnapshot.fen;
+    latestReviewFenRef.current = targetFen;
+    try {
+      setAnalyzing(true);
+      setAnalysisError(null);
+      const response = await gameAPI.analyzePosition(gameId, targetFen);
+      if (latestReviewFenRef.current === targetFen) {
+        setAnalysis(response.data.analysis);
+      }
+    } catch (err) {
+      if (latestReviewFenRef.current === targetFen) {
+        setAnalysisError(err.response?.data?.message || 'Could not analyze this position.');
+      }
+    } finally {
+      if (latestReviewFenRef.current === targetFen) {
+        setAnalyzing(false);
+      }
+    }
+  };
+
+  // Auto-update eval bar & best move smoothly when pausing on a move in Review Mode
+  useEffect(() => {
+    if (!isReviewMode || !activeReviewSnapshot?.fen) return;
+    const targetFen = activeReviewSnapshot.fen;
+    latestReviewFenRef.current = targetFen;
+
+    const timer = setTimeout(async () => {
+      try {
+        setAnalyzing(true);
+        const response = await gameAPI.analyzePosition(gameId, targetFen);
+        if (latestReviewFenRef.current === targetFen) {
+          setAnalysis(response.data.analysis);
+          setAnalysisError(null);
+        }
+      } catch {
+        // Silent background eval failure; manual button still reports errors
+      } finally {
+        if (latestReviewFenRef.current === targetFen) {
+          setAnalyzing(false);
+        }
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [isReviewMode, activeReviewSnapshot?.fen, gameId]);
+
+  // Keyboard arrow navigation during post-game review
+  useEffect(() => {
+    if (!isReviewMode) return;
+    const onKey = (e) => {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleReviewStepBack();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleReviewStepForward();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isReviewMode, handleReviewStepBack, handleReviewStepForward]);
 
   // ============================================
   // 🆕 HANDLE DISMISS - Hide modal but stay on page
@@ -244,6 +453,7 @@ const Game = () => {
       winner: '',
       reason: ''
     });
+    hasReviewedRef.current = true;
     setHasReviewedGame(true);
   };
 
@@ -251,13 +461,6 @@ const Game = () => {
   // ✅ HANDLE CLOSE - Navigate to home
   // ============================================
   const handleCloseModal = () => {
-    // if (!hasReviewedGame && game?.status === 'completed') {
-    //   const confirmed = window.confirm(
-    //     '❓ Leave without reviewing the game?\n\n' +
-    //     'You can dismiss this modal to see the final board position.'
-    //   );
-    //   if (!confirmed) return;
-    // }
     navigate('/');
   };
 
@@ -342,45 +545,44 @@ const Game = () => {
     };
   }, [navigate]);
 
-  // Load game & join socket room
+  // Load game on mount / gameId change
   useEffect(() => {
     if (gameId) {
+      hasReviewedRef.current = false;
+      setHasReviewedGame(false);
       fetchGame();
-      
-      if (socketConnected) {
-        try {
-          socketService.joinGame(gameId);
-          setupSocketListeners();
-        } catch (err) {
-          console.error('Failed to join socket room:', err);
-        }
-      }
-
-      let pollInterval;
-      if (game && !game.isBot && game.status === 'active') {
-        pollInterval = setInterval(() => {
-          if (!socketConnected) {
-            fetchGame();
-          }
-        }, 5000);
-      }
-
-      return () => {
-        if (pollInterval) clearInterval(pollInterval);
-        if (socketConnected && gameId) {
-          try {
-            socketService.leaveGame(gameId);
-          } catch (err) {
-            console.error('Failed to leave socket room:', err);
-          }
-        }
-      };
     }
-  }, [gameId, socketConnected, game?.isBot]);
+  }, [gameId]);
 
-  // Socket event handlers
-  const setupSocketListeners = () => {
+  // Polling fallback when socket is disconnected in human games
+  useEffect(() => {
+    if (!gameId || !game || game.isBot || game.status !== 'active') return;
+
+    const pollInterval = setInterval(() => {
+      if (!socketConnected) {
+        fetchGame();
+      }
+    }, 5000);
+
+    return () => clearInterval(pollInterval);
+  }, [gameId, socketConnected, game?.isBot, game?.status]);
+
+  // Join socket room and manage listeners
+  useEffect(() => {
+    if (!gameId || !socketConnected) return;
+
+    const socket = socketService.getSocket();
+    if (!socket) return;
+
+    const getCurrentColor = () => {
+      const currentGame = gameRef.current;
+      if (!currentGame || !user) return 'white';
+      return currentGame.players.white?._id === user.id ? 'white' : 'black';
+    };
+
     try {
+      socketService.joinGame(gameId);
+
       socketService.onMoveMade(({ playerId }) => {
         if (playerId !== user.id) {
           fetchGame();
@@ -389,51 +591,76 @@ const Game = () => {
         }
       });
 
-      socketService.onGameStateUpdate((gameData) => {
+      socketService.onGameState((gameData) => {
         setGame(gameData);
         chess.load(gameData.fen);
         setPosition(gameData.fen);
+        setLastMove(getLastMoveFromMoves(gameData.moves));
       });
 
-      socketService.getSocket().on('game:timeout', (data) => {
+      socket.on('game:timeout', (data) => {
         console.log('⏰ Game timed out:', data);
-        // ✅ NEW: Check if this is an early abandonment draw
+        setGame(prev => prev ? {
+          ...prev,
+          status: data.game?.status || 'completed',
+          result: data.game?.result || (data.winner === 'Draw' ? '1/2-1/2' : prev.result),
+          winner: data.game?.winner ?? null,
+          abandonedBy: data.abandonedPlayer || prev.abandonedBy,
+          endedAt: data.game?.endedAt || new Date().toISOString()
+        } : prev);
+
+        setTimeoutWarning(null);
+        setRemainingTime(null);
+        setConfirmAction(null);
+
         if (data.winner === 'Draw') {
-          console.log('🤝 Early abandonment - ending as draw');
           showGameOverModal('Draw', data.message);
-          return; // Exit early
+          return;
         }
-        
-        const myColor = getPlayerColor();
+
+        const currentGame = gameRef.current;
+        const myColor = getCurrentColor();
         let winner;
-        
+
         if (data.winner === myColor) {
           winner = 'You';
-        } else if (game.isBot) {
+        } else if (currentGame?.isBot) {
           winner = 'Stockfish';
         } else {
-          winner = data.winner === 'white' 
-            ? game.players.white?.username 
-            : game.players.black?.username;
+          winner = data.winner === 'white'
+            ? currentGame?.players?.white?.username
+            : currentGame?.players?.black?.username;
         }
-        
+
         showGameOverModal(winner, data.message);
       });
 
-      socketService.getSocket().on('game:player-resigned', (data) => {
-        console.log('🏳️ Player resigned:', data);
-
-        const myColor = getPlayerColor();
-  
-        // ============================================
-        // 🛡️ SAFETY CHECK: Ignore if I resigned
-        // ============================================
-        if (data.resignedPlayer === myColor) {
-          console.warn('⚠️ Received my own resignation event - ignoring (this should not happen)');
-          return; // Exit early - don't show modal
+      socket.on('game:aborted', (data) => {
+        if (data?.abortedBy === user.username) {
+          return;
         }
-        
-        // Update local game state immediately
+
+        setGame(prev => prev ? {
+          ...prev,
+          status: data?.game?.status || 'abandoned',
+          result: data?.game?.result || 'aborted',
+          endedAt: data?.game?.endedAt || new Date().toISOString()
+        } : prev);
+
+        setTimeoutWarning(null);
+        setRemainingTime(null);
+        setConfirmAction(null);
+        showGameOverModal('Draw', data?.message || 'Game aborted (no rating change).');
+      });
+
+      socket.on('game:player-resigned', (data) => {
+        console.log('🏳️ Player resigned:', data);
+        const myColor = getCurrentColor();
+
+        if (data.resignedPlayer === myColor) {
+          return;
+        }
+
         setGame(prev => ({
           ...prev,
           status: 'completed',
@@ -442,23 +669,15 @@ const Game = () => {
           endedAt: data.game.endedAt
         }));
 
-        // Clear any timeout warnings
         setTimeoutWarning(null);
         setRemainingTime(null);
+        setConfirmAction(null);
 
-        const winner = 'You';
-        // ============================================
-        // SHOW GAME OVER MODAL IMMEDIATELY
-        // ============================================
         showGameOverModal(
-          winner,
-          `${data.resignedUsername} resigned. ${winner === 'You' ? 'You win!' : `${data.winnerUsername} wins!`}`
+          'You',
+          `${data.resignedUsername} resigned. You win!`
         );
 
-        // Optional: Play victory sound
-        // new Audio('/sounds/victory.mp3').play().catch(() => {});
-
-        // Optional: Browser notification (if permission granted)
         if ('Notification' in window && Notification.permission === 'granted') {
           new Notification('Game Over!', {
             body: `${data.resignedUsername} resigned. You win!`,
@@ -467,12 +686,12 @@ const Game = () => {
         }
       });
 
-      socketService.getSocket().on('game:timeout-warning', (data) => {
-        const myColor = getPlayerColor();
+      socket.on('game:timeout-warning', (data) => {
+        const myColor = getCurrentColor();
         if (data.currentPlayer === myColor) {
           setTimeoutWarning(data.message);
           setRemainingTime(data.remainingTime);
-          
+
           if ('Notification' in window && Notification.permission === 'granted') {
             new Notification('⚠️ Your turn!', {
               body: `You have ${Math.ceil(data.remainingTime / 1000)} seconds to move!`,
@@ -482,32 +701,43 @@ const Game = () => {
         }
       });
 
-      socketService.getSocket().on('game:timeout-warning-cleared', () => {
+      socket.on('game:timeout-warning-cleared', () => {
         setTimeoutWarning(null);
         setRemainingTime(null);
       });
 
+      socket.on('game:force-ended', (data) => {
+        setGame(prev => prev ? {
+          ...prev,
+          status: 'abandoned',
+          result: 'aborted',
+          endedAt: data?.endedAt || new Date().toISOString()
+        } : prev);
+        setTimeoutWarning(null);
+        setRemainingTime(null);
+        setConfirmAction(null);
+        showGameOverModal('Draw', data?.message || 'Game ended by administrator.');
+      });
     } catch (err) {
       console.error('Failed to setup socket listeners:', err);
     }
-  };
 
-  // Cleanup timeout listeners
-  useEffect(() => {
-    if (gameId && socketConnected) {
-      socketService.joinGame(gameId);
-      setupSocketListeners();
-    }
     return () => {
-      const socket = socketService.getSocket();
-      if (socket) {
-        socket.off('game:timeout-warning');
-        socket.off('game:timeout');
-        socket.off('game:timeout-warning-cleared');
-        socket.off('game:player-resigned');
+      try {
+        socketService.leaveGame(gameId);
+      } catch (err) {
+        console.error('Failed to leave socket room:', err);
       }
+      socket.off('game:move-made');
+      socket.off('game:state');
+      socket.off('game:timeout-warning');
+      socket.off('game:timeout');
+      socket.off('game:aborted');
+      socket.off('game:timeout-warning-cleared');
+      socket.off('game:player-resigned');
+      socket.off('game:force-ended');
     };
-  }, [gameId, socketConnected]);
+  }, [gameId, socketConnected, user?.id]);
 
   // Countdown timer
   useEffect(() => {
@@ -535,10 +765,11 @@ const Game = () => {
       setGame(gameData);
       chess.load(gameData.fen);
       setPosition(gameData.fen);
+      setLastMove(getLastMoveFromMoves(gameData.moves));
       setLoading(false);
 
       // ✅ CHECK IF GAME IS ALREADY OVER WHEN LOADING
-      if (gameData.status === 'completed') {
+      if (gameData.status === 'completed' && !hasReviewedRef.current) {
         setTimeout(() => {
           determineWinnerAndShowModal(gameData);
         }, 500);
@@ -582,6 +813,9 @@ const Game = () => {
       } else {
         reason = 'Checkmate! Game over.';
       }
+    } else if (gameData.isBot) {
+      winner = 'Stockfish';
+      reason = 'Stockfish won the game.';
     }
 
     showGameOverModal(winner, reason);
@@ -611,15 +845,28 @@ const Game = () => {
   // 🎯 HANDLE MOVE - WITH MODAL INTEGRATION
   // ============================================
   const handleMove = async (from, to) => {
+    if (!game || game.status !== 'active' || botThinking) {
+      return;
+    }
+
     const move = { from, to, promotion: 'q' };
     
     const testChess = new Chess(position);
+    const myTurnChar = getPlayerColor() === 'white' ? 'w' : 'b';
+    if (testChess.turn() !== myTurnChar) {
+      return;
+    }
+
     const testMove = testChess.move(move);
     
     if (!testMove) {
       console.error('❌ Invalid move locally:', move);
       return;
     }
+
+    // Optimistic board update so the player can immediately queue a premove while Stockfish/opponent moves
+    setPosition(testChess.fen());
+    setLastMove({ from, to });
 
     try {
       if (game.isBot) {
@@ -641,6 +888,14 @@ const Game = () => {
       setGame(newGame);
       chess.load(newGame.fen);
       setPosition(newGame.fen);
+
+      if (response.data.botMove) {
+        setLastMove({ from: response.data.botMove.from, to: response.data.botMove.to });
+      } else if (response.data.moveResult) {
+        setLastMove({ from: response.data.moveResult.from, to: response.data.moveResult.to });
+      } else {
+        setLastMove(getLastMoveFromMoves(newGame.moves));
+      }
 
       // ✅ CHECKMATE - USE MODAL
       if (response.data.gameStatus.isCheckmate) {
@@ -683,8 +938,8 @@ const Game = () => {
       }
     } catch (error) {
       console.error('❌ Error making move:', error);
-      setError(error.response?.data?.message || 'Invalid move');
-      setTimeout(() => setError(null), 3000);
+      setActionError(error.response?.data?.message || 'Invalid move');
+      setTimeout(() => setActionError(null), 4000);
       fetchGame();
     } finally {
       setBotThinking(false);
@@ -694,9 +949,12 @@ const Game = () => {
   // ============================================
   // 🎯 RESIGN - FIXED VERSION
   // ============================================
-  const handleResign = async () => {
-    if (!window.confirm('Are you sure you want to resign?')) return;
+  const handleResign = () => {
+    setConfirmAction('resign');
+  };
 
+  const executeResign = async () => {
+    setConfirmAction(null);
     setIsResigning(true);
     
     try {
@@ -749,8 +1007,9 @@ const Game = () => {
       
     } catch (error) {
       console.error('❌ Error resigning:', error);
-      setError(error.response?.data?.message || 'Failed to resign. Please try again.');
-      setTimeout(() => setError(null), 5000);
+      setActionError(error.response?.data?.message || 'Failed to resign. Please try again.');
+      setTimeout(() => setActionError(null), 4000);
+      fetchGame();
     } finally {
       setIsResigning(false);
     }
@@ -759,9 +1018,12 @@ const Game = () => {
   // ============================================
   // 🎯 ABORT - FIXED VERSION
   // ============================================
-  const handleAbort = async () => {
-    if (!window.confirm('Abort this game? (No rating change)')) return;
-    
+  const handleAbort = () => {
+    setConfirmAction('abort');
+  };
+
+  const executeAbort = async () => {
+    setConfirmAction(null);
     try {
       console.log('📤 Sending abort request...');
       const response = await gameAPI.abortGame(gameId);
@@ -777,7 +1039,9 @@ const Game = () => {
       
     } catch (error) {
       console.error('❌ Error aborting:', error);
-      setError(error.response?.data?.message || 'Cannot abort game');
+      setActionError(error.response?.data?.message || 'Cannot abort game');
+      setTimeout(() => setActionError(null), 4000);
+      fetchGame();
     }
   };
 
@@ -814,13 +1078,27 @@ const Game = () => {
   }
 
   const myColor = getPlayerColor();
-  const myTurn = isMyTurn();
+  const boardTurn = displayedPosition.split(' ')[1] === 'w' ? 'white' : 'black';
+  const myTurn = isMyTurn() && boardTurn === myColor;
   const canAbort = game.moves.length < 2;
 
   return (
     <div className="min-h-screen py-8 px-4 text-[hsl(var(--color-foreground))] bg-[hsl(var(--color-background))]">
       <div className="max-w-7xl mx-auto space-y-6">
         
+        {/* Action Error Toast Banner */}
+        {actionError && (
+          <div className="bg-red-500/10 border border-red-500/40 rounded-lg p-3 flex items-center justify-between gap-3 text-sm text-red-400">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button onClick={() => setActionError(null)} className="text-xs underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Timeout Warning Banner */}
         {timeoutWarning && remainingTime > 0 && (
           <div className="bg-red-500/10 border-2 border-red-500 rounded-lg p-4 animate-pulse">
@@ -883,23 +1161,208 @@ const Game = () => {
             </Badge>
           )}
 
-          {game.status === 'completed' && (
+          {game.status !== 'active' && (
             <Badge variant="secondary" className="text-lg px-6 py-3">
-              ⚔️ Game Over
+              🔍 Review &amp; Stockfish Analysis
             </Badge>
           )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Chess Board */}
-          <div className="lg:col-span-2 flex justify-center">
-            <Card className="p-6">
-              <ChessBoard
-                position={position}
-                onMove={handleMove}
-                playerColor={myColor}
-                isMyTurn={myTurn && !botThinking}
-              />
+          <div className="lg:col-span-2 flex flex-col items-center gap-4">
+            <Card className="p-6 w-full flex flex-col items-center">
+              <div className="flex items-center justify-center gap-3">
+                {isReviewMode && (
+                  <EvalBar
+                    analysis={analysis}
+                    playerColor={myColor}
+                    analyzing={analyzing}
+                  />
+                )}
+                <ChessBoard
+                  position={displayedPosition}
+                  onMove={isReviewMode ? handleReviewMove : handleMove}
+                  playerColor={myColor}
+                  isMyTurn={isReviewMode ? true : (myTurn && !botThinking)}
+                  canPremove={!isReviewMode && game.status === 'active'}
+                  lastMove={displayedLastMove}
+                  suggestedMove={isReviewMode && analysis?.bestMove ? { from: analysis.bestMove.from, to: analysis.bestMove.to } : null}
+                  reviewMode={isReviewMode}
+                />
+              </div>
+
+              {/* Post-Game Review Controls */}
+              {isReviewMode && (
+                <div className="w-full max-w-[640px] mt-4 space-y-3">
+                  {/* Branch Alert */}
+                  {isInBranch && (
+                    <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm">
+                        <GitBranch className="h-4 w-4 text-emerald-400 shrink-0" />
+                        <span>
+                          Analysis branch from <strong>Move #{branchOriginPly}</strong>
+                          {branchSnapshots.length > 0 && (
+                            <span className="ml-2 text-xs text-[hsl(var(--color-muted-foreground))]">
+                              ({branchSnapshots.slice(0, branchPly + 1).map((b) => b.san).join(' → ') || 'at branch root'})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleDeleteBranchAndReturn}
+                        className="gap-1.5 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/20"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Back to Move #{branchOriginPly} &amp; Delete Branch
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* Stepper + Analyze Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-[hsl(var(--color-muted)/0.4)] border border-[hsl(var(--color-border))]">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => goToMainPly(0)}
+                        disabled={!isInBranch && reviewPly === 0}
+                        title="Start of game"
+                      >
+                        <ChevronsLeft className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={handleReviewStepBack}
+                        disabled={isInBranch ? branchPly < 0 : reviewPly === 0}
+                        title="Previous move (Left Arrow)"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </Button>
+                      <span className="px-2 text-xs font-mono text-[hsl(var(--color-muted-foreground))]">
+                        {isInBranch
+                          ? `Branch ${branchPly + 1}/${branchSnapshots.length}`
+                          : `Move ${reviewPly}/${mainLineSnapshots.length - 1}`}
+                      </span>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={handleReviewStepForward}
+                        disabled={isInBranch ? branchPly >= branchSnapshots.length - 1 : reviewPly >= mainLineSnapshots.length - 1}
+                        title="Next move (Right Arrow)"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => goToMainPly(mainLineSnapshots.length - 1)}
+                        disabled={!isInBranch && reviewPly === mainLineSnapshots.length - 1}
+                        title="End of game"
+                      >
+                        <ChevronsRight className="h-4 w-4" />
+                      </Button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isInBranch && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={handleDeleteBranchAndReturn}
+                          className="gap-1 text-xs"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reset Branch
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        onClick={handleAnalyzePosition}
+                        disabled={analyzing}
+                        className="gap-1.5"
+                      >
+                        {analyzing ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Analyzing...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="h-4 w-4" />
+                            Stockfish Best Move
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Stockfish Analysis Result Card */}
+                  {analysisError && (
+                    <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/40 text-sm text-red-400">
+                      {analysisError}
+                    </div>
+                  )}
+
+                  {analysis && (
+                    <div className="p-3.5 rounded-lg bg-[hsl(var(--color-card))] border border-emerald-500/40 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge className="font-mono text-xs bg-emerald-500/20 text-emerald-300 border-emerald-500/40">
+                            Eval: {analysis.evalText}
+                          </Badge>
+                          {analysis.bestMove ? (
+                            <span className="text-sm font-semibold">
+                              Best Move:{' '}
+                              <span className="text-emerald-400 font-mono">
+                                {analysis.bestMove.san || `${analysis.bestMove.from}→${analysis.bestMove.to}`}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-sm text-[hsl(var(--color-muted-foreground))]">
+                              Game is over in this position
+                            </span>
+                          )}
+                          {analysis.depth > 0 && (
+                            <span className="text-xs text-[hsl(var(--color-muted-foreground))]">
+                              (depth {analysis.depth})
+                            </span>
+                          )}
+                        </div>
+
+                        {analysis.bestMove && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleReviewMove(
+                              analysis.bestMove.from,
+                              analysis.bestMove.to,
+                              analysis.bestMove.promotion || 'q'
+                            )}
+                            className="gap-1.5 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/20"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            Play Best Move
+                          </Button>
+                        )}
+                      </div>
+
+                      {analysis.pvSan?.length > 0 && (
+                        <div className="text-xs text-[hsl(var(--color-muted-foreground))] font-mono">
+                          Line: {analysis.pvSan.join(' ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <p className="text-xs text-center text-[hsl(var(--color-muted-foreground))]">
+                    💡 Use arrows or click any move on the right to jump there, ask Stockfish for the best move, or play pieces on the board to explore a branch.
+                  </p>
+                </div>
+              )}
             </Card>
           </div>
 
@@ -1009,9 +1472,9 @@ const Game = () => {
                     Abort Game
                   </Button>
                 ) : (
-                  <Button onClick={handleResign} variant="destructive" className="w-full">
+                  <Button onClick={handleResign} disabled={isResigning} variant="destructive" className="w-full">
                     <Flag className="mr-2 h-4 w-4" />
-                    Resign Game
+                    {isResigning ? 'Resigning...' : 'Resign Game'}
                   </Button>
                 )}
               </div>
@@ -1032,14 +1495,30 @@ const Game = () => {
                   </p>
                 ) : (
                   <div className="space-y-1">
-                    {game.moves.map((move, index) => (
-                      <div key={index} className="flex items-center text-sm">
-                        <span className="w-12 font-mono text-[hsl(var(--color-muted-foreground))]">
-                          {index % 2 === 0 ? `${Math.floor(index / 2) + 1}.` : ''}
-                        </span>
-                        <span className="font-semibold">{move}</span>
-                      </div>
-                    ))}
+                    {game.moves.map((move, index) => {
+                      const ply = index + 1;
+                      const isCurrentPly = isReviewMode && !isInBranch && reviewPly === ply;
+                      return (
+                        <button
+                          key={index}
+                          type="button"
+                          onClick={() => isReviewMode && goToMainPly(ply)}
+                          disabled={!isReviewMode}
+                          className={`w-full flex items-center text-sm px-2 py-1 rounded transition-colors text-left ${
+                            isCurrentPly
+                              ? 'bg-[hsl(var(--color-primary)/0.2)] text-[hsl(var(--color-primary))]'
+                              : isReviewMode
+                              ? 'hover:bg-[hsl(var(--color-muted)/0.6)] cursor-pointer'
+                              : 'cursor-default'
+                          }`}
+                        >
+                          <span className="w-12 font-mono text-[hsl(var(--color-muted-foreground))]">
+                            {index % 2 === 0 ? `${Math.floor(index / 2) + 1}.` : ''}
+                          </span>
+                          <span className="font-semibold">{move}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
@@ -1055,12 +1534,6 @@ const Game = () => {
           </div>
         </div>
 
-        <ResignationToast 
-          show={showResignationToast}
-          resignedPlayer={resignedPlayerName}
-          onComplete={() => setShowResignationToast(false)}
-        />
-
         {/* ✅ GAME OVER MODAL */}
         <GameOverModal 
           show={gameOverModal.show}
@@ -1069,6 +1542,30 @@ const Game = () => {
           onClose={handleCloseModal}  // Navigate to home
           onDismiss={handleDismissModal}  // Just hide modal
           gameStats={getGameStats(game)}
+        />
+
+        <ConfirmModal
+          open={confirmAction === 'resign'}
+          title="Resign game?"
+          description="Are you sure you want to resign? Your opponent will win the match."
+          confirmText="Resign"
+          cancelText="Keep Playing"
+          confirmVariant="destructive"
+          icon={<Flag className="h-5 w-5" />}
+          onConfirm={executeResign}
+          onCancel={() => setConfirmAction(null)}
+        />
+
+        <ConfirmModal
+          open={confirmAction === 'abort'}
+          title="Abort game?"
+          description="Abort this game now? No rating points will be gained or lost."
+          confirmText="Abort Game"
+          cancelText="Keep Playing"
+          confirmVariant="destructive"
+          icon={<XCircle className="h-5 w-5" />}
+          onConfirm={executeAbort}
+          onCancel={() => setConfirmAction(null)}
         />
       </div>
     </div>

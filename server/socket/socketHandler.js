@@ -14,9 +14,11 @@ const Game = require('../models/Game');
 const Message = require('../models/Message');
 
 // In-memory store for active users (could move to Redis for scaling)
-const activeUsers = new Map(); // userId -> { socketId, gameId, username }
+const activeUsers = new Map(); // userId -> { socketId, gameId, username, connectedAt }
+let ioRef = null;
 
 const socketHandler = (io) => {
+  ioRef = io;
   
   // ============================================
   // AUTHENTICATION MIDDLEWARE
@@ -38,6 +40,10 @@ const socketHandler = (io) => {
         return next(new Error('Authentication error: User not found'));
       }
 
+      if (user.isSuspended) {
+        return next(new Error('Authentication error: Account suspended'));
+      }
+
       // Attach user to socket for later use
       socket.userId = user._id.toString();
       socket.username = user.username;
@@ -56,42 +62,17 @@ const socketHandler = (io) => {
   io.on('connection', (socket) => {
     console.log(`🔌 New connection: ${socket.username} (${socket.id})`);
 
-    // Track active user
+    // Track active user and join personal room for targeted notifications
     activeUsers.set(socket.userId, {
       socketId: socket.id,
       username: socket.username,
-      gameId: null
+      gameId: null,
+      connectedAt: new Date()
     });
+    socket.join(`user:${socket.userId}`);
 
     // Broadcast online users count
     io.emit('users:count', activeUsers.size);
-
-    // ============================================
-    // ✅ NEW: GAME INVITE NOTIFICATION
-    // ============================================
-    
-    /**
-     * Notify a user they've been challenged
-     * Called from gameController.js after game creation
-     */
-    socket.on('game:notify-challenge', ({ opponentId, gameId, challenger }) => {
-      console.log(`🎮 Notifying ${opponentId} about challenge from ${challenger}`);
-      
-      // Find opponent's socket
-      const opponent = activeUsers.get(opponentId);
-      
-      if (opponent) {
-        io.to(opponent.socketId).emit('game:challenge-received', {
-          gameId,
-          challenger,
-          message: `${challenger} has challenged you to a game!`
-        });
-        
-        console.log(`✅ Challenge notification sent to ${opponentId}`);
-      } else {
-        console.log(`⚠️ Opponent ${opponentId} not connected`);
-      }
-    });
 
     // ============================================
     // GAME EVENTS
@@ -191,12 +172,6 @@ const socketHandler = (io) => {
       }
     });
 
-    socket.on('game:resign', ({ gameId }) => {
-      console.log(`🏳️ ${socket.username} resigned from game ${gameId}`);
-      // The actual resignation logic is in gameController.js
-      // This is just for socket-side awareness
-    });
-
     // ============================================
     // CHAT EVENTS
     // ============================================
@@ -283,6 +258,24 @@ const socketHandler = (io) => {
       console.error(`Socket error for ${socket.username}:`, error);
     });
   });
+};
+
+socketHandler.getActiveUsers = () => {
+  return Array.from(activeUsers.entries()).map(([userId, data]) => ({
+    userId,
+    username: data.username,
+    socketId: data.socketId,
+    gameId: data.gameId,
+    connectedAt: data.connectedAt
+  }));
+};
+
+socketHandler.disconnectUser = (userId) => {
+  activeUsers.delete(userId);
+  if (ioRef) {
+    ioRef.in(`user:${userId}`).disconnectSockets(true);
+    ioRef.emit('users:count', activeUsers.size);
+  }
 };
 
 module.exports = socketHandler;

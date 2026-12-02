@@ -9,9 +9,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import { MessageSquare, Send, CheckCircle, AlertCircle, Bug, Lightbulb, TrendingUp, HelpCircle } from 'lucide-react';
-import axios from 'axios';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+import api from '../../services/api';
 
 const FeedbackBox = ({ user }) => {
   const [formData, setFormData] = useState({
@@ -63,19 +61,10 @@ const FeedbackBox = ({ user }) => {
     setMessage('');
 
     try {
-      const token = localStorage.getItem('token');
-      const config = token ? {
-        headers: { Authorization: `Bearer ${token}` }
-      } : {};
-
-      await axios.post(
-        `${API_URL}/feedback`,
-        {
-          ...formData,
-          url: window.location.href
-        },
-        config
-      );
+      await api.post('/feedback', {
+        ...formData,
+        url: window.location.href
+      });
 
       setStatus('success');
       setMessage('Thank you for your feedback! We\'ll review it shortly.');

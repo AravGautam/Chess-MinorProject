@@ -5,12 +5,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 
+const SKILL_LEVELS = [
+  { value: 'beginner', label: 'Beginner', rating: 300, desc: 'New to chess or learning the basics' },
+  { value: 'intermediate', label: 'Intermediate', rating: 1100, desc: 'Know tactics, openings & endgames' },
+  { value: 'advanced', label: 'Advanced', rating: 1500, desc: 'Experienced competitive player' },
+];
+
 const Register = () => {
   const [formData, setFormData] = useState({
     username: '',
     email: '',
     password: '',
     confirmPassword: '',
+    skillLevel: '',
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,6 +35,11 @@ const Register = () => {
     e.preventDefault();
     setError('');
 
+    if (!formData.skillLevel) {
+      setError('Please select your chess experience level');
+      return;
+    }
+
     if (formData.password !== formData.confirmPassword) {
       setError('Passwords do not match');
       return;
@@ -43,6 +55,7 @@ const Register = () => {
       username: formData.username,
       email: formData.email,
       password: formData.password,
+      skillLevel: formData.skillLevel,
     });
 
     result.success ? navigate('/') : setError(result.error);
@@ -132,6 +145,37 @@ const Register = () => {
                   onChange={handleChange}
                   placeholder="••••••••"
                 />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium">
+                  Chess Experience Level
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {SKILL_LEVELS.map((level) => {
+                    const isSelected = formData.skillLevel === level.value;
+                    return (
+                      <button
+                        key={level.value}
+                        type="button"
+                        onClick={() => setFormData({ ...formData, skillLevel: level.value })}
+                        className={`p-3 rounded-lg border-2 text-left transition-all ${
+                          isSelected
+                            ? 'border-[hsl(var(--color-primary))] bg-[hsl(var(--color-primary)/0.12)]'
+                            : 'border-[hsl(var(--color-border))] hover:border-[hsl(var(--color-primary)/0.5)]'
+                        }`}
+                      >
+                        <div className="font-semibold text-sm">{level.label}</div>
+                        <div className="text-xs font-medium text-[hsl(var(--color-primary))]">
+                          {level.rating} ELO
+                        </div>
+                        <div className="text-[11px] text-[hsl(var(--color-muted-foreground))] mt-1 leading-tight">
+                          {level.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <Button type="submit" className="w-full" disabled={loading}>

@@ -28,7 +28,7 @@ const userSchema = new mongoose.Schema({
   },
   rating: {
     type: Number,
-    default: 1200 // Standard starting ELO rating
+    default: 300 // Fallback starting ELO rating (set via onboarding skillLevel)
   },
   gamesPlayed: {
     type: Number,
@@ -46,6 +46,25 @@ const userSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  randomColorStreak: {
+    color: {
+      type: String,
+      enum: ['white', 'black', null],
+      default: null
+    },
+    count: {
+      type: Number,
+      default: 0
+    }
+  },
+  isSuspended: {
+    type: Boolean,
+    default: false
+  },
+  suspendedAt: {
+    type: Date,
+    default: null
+  },
   createdAt: {
     type: Date,
     default: Date.now
@@ -56,7 +75,7 @@ const userSchema = new mongoose.Schema({
 userSchema.pre('save', async function(next) {
   // Only hash if password is modified
   if (!this.isModified('password')) {
-    next();
+    return next();
   }
   
   const salt = await bcrypt.genSalt(10);

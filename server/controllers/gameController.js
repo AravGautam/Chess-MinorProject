@@ -2,7 +2,70 @@ const Game = require('../models/Game');
 const User = require('../models/User');
 const { Chess } = require('chess.js');
 const { updateRatings } = require('../utils/elo');
-const simpleAI = require('../services/simpleAI');
+const { getBestBotMove, analyzePosition } = require('../services/stockfishService');
+
+const DIFFICULTY_PRESETS = {
+  easy: 3,
+  medium: 8,
+  hard: 14,
+  master: 20
+};
+
+function resolveBotDifficulty(requestedDifficulty, playerRating = 1100) {
+  if (typeof requestedDifficulty === 'string' && DIFFICULTY_PRESETS[requestedDifficulty]) {
+    return DIFFICULTY_PRESETS[requestedDifficulty];
+  }
+  const numeric = Number(requestedDifficulty);
+  if (Number.isFinite(numeric) && numeric >= 1 && numeric <= 20) {
+    return Math.round(numeric);
+  }
+  // Adaptive default calibrated for 300 (beginner) -> 1, 1100 (inter) -> 6, 1500 (adv) -> 9
+  return Math.max(1, Math.min(20, Math.round((playerRating - 200) / 140)));
+}
+
+/**
+ * Determine whether the creating user plays as White.
+ * Explicit 'white' / 'black' choices are always honored without limit.
+ * 'random' prevents repeating the same color more than 3 consecutive random games.
+ */
+async function resolvePlayerColor(userId, preferredColor = 'random') {
+  const choice = typeof preferredColor === 'string' ? preferredColor.toLowerCase().trim() : 'random';
+  if (choice === 'white') return { isUserWhite: true, mode: 'white' };
+  if (choice === 'black') return { isUserWhite: false, mode: 'black' };
+
+  const user = await User.findById(userId).select('randomColorStreak');
+  const streakColor = user?.randomColorStreak?.color || null;
+  const streakCount = user?.randomColorStreak?.count || 0;
+
+  let isUserWhite;
+  if (streakCount >= 3 && streakColor === 'white') {
+    isUserWhite = false;
+  } else if (streakCount >= 3 && streakColor === 'black') {
+    isUserWhite = true;
+  } else {
+    isUserWhite = Math.random() < 0.5;
+  }
+
+  const assignedColor = isUserWhite ? 'white' : 'black';
+  const nextCount = streakColor === assignedColor ? streakCount + 1 : 1;
+
+  await User.findByIdAndUpdate(userId, {
+    $set: {
+      'randomColorStreak.color': assignedColor,
+      'randomColorStreak.count': nextCount
+    }
+  });
+
+  return { isUserWhite, mode: 'random' };
+}
+
+function notifyActiveGamesChanged(io, game) {
+  if (!io || !game) return;
+  const whiteId = game.players?.white?._id?.toString() || game.players?.white?.toString();
+  const blackId = game.players?.black?._id?.toString() || game.players?.black?.toString();
+  if (whiteId) io.to(`user:${whiteId}`).emit('active-games:changed');
+  if (blackId) io.to(`user:${blackId}`).emit('active-games:changed');
+}
 
 // ============================================
 // 🎯 HELPER: CHECK IF USER IS IN ACTIVE GAME
@@ -24,7 +87,7 @@ async function isUserBusy(userId) {
 // @access  Private
 exports.createGame = async (req, res) => {
   try {
-    const { opponentId } = req.body;
+    const { opponentId, color } = req.body;
 
     // ✅ VALIDATION: Opponent exists
     const opponent = await User.findById(opponentId);
@@ -64,7 +127,7 @@ exports.createGame = async (req, res) => {
     }
 
     // ✅ ALL CHECKS PASSED - Create game
-    const isUserWhite = Math.random() < 0.5;
+    const { isUserWhite } = await resolvePlayerColor(req.user.id, color);
 
     const game = await Game.create({
       players: {
@@ -83,7 +146,7 @@ exports.createGame = async (req, res) => {
     // ============================================
     const io = req.app.get('io');
     if (io) {
-      io.emit('game:new-challenge', {
+      io.to(`user:${opponentId}`).emit('game:new-challenge', {
         opponentId: opponentId,
         gameId: game._id,
         challenger: req.user.username,
@@ -91,6 +154,7 @@ exports.createGame = async (req, res) => {
       });
       
       console.log(`📢 Challenge notification sent to ${opponent.username}`);
+      notifyActiveGamesChanged(io, game);
     }
 
     res.status(201).json({
@@ -122,7 +186,8 @@ exports.createBotGame = async (req, res) => {
       });
     }
 
-    const isUserWhite = Math.random() < 0.5;
+    const { isUserWhite } = await resolvePlayerColor(req.user.id, req.body?.color);
+    const botDifficulty = resolveBotDifficulty(req.body?.difficulty, req.user.rating);
 
     const game = await Game.create({
       players: {
@@ -130,17 +195,18 @@ exports.createBotGame = async (req, res) => {
         black: isUserWhite ? null : req.user.id
       },
       isBot: true,
-      botDifficulty: Math.max(5, Math.min(20, Math.floor(req.user.rating / 150))),
+      botDifficulty,
       status: 'active'
     });
 
     // If bot plays White, make first move immediately
     if (!isUserWhite) {
       const chess = new Chess(game.fen);
-      
-      await new Promise(resolve => setTimeout(resolve, 800));
-      
-      const botMoveData = simpleAI.getSmartMove(game.fen);
+      const botMoveData = await getBestBotMove(game.fen, {
+        difficulty: game.botDifficulty,
+        playerRating: req.user.rating,
+        isNewGame: true
+      });
       
       if (botMoveData) {
         let move;
@@ -174,6 +240,7 @@ exports.createBotGame = async (req, res) => {
     }
 
     console.log(`✅ Bot game created: ${game._id} | User plays as ${isUserWhite ? 'White' : 'Black'}`);
+    notifyActiveGamesChanged(req.app.get('io'), game);
 
     res.status(201).json({
       success: true,
@@ -345,6 +412,9 @@ exports.makeMove = async (req, res) => {
     
     const io = req.app.get('io');
     io.to(game._id.toString()).emit('game:timeout-warning-cleared');
+    if (game.status !== 'active') {
+      notifyActiveGamesChanged(io, game);
+    }
     
     await game.populate('players.white players.black', 'username rating');
 
@@ -399,6 +469,23 @@ exports.makeBotMove = async (req, res) => {
       });
     }
 
+    const userIsWhite = game.players.white && game.players.white.toString() === req.user.id;
+    const userIsBlack = game.players.black && game.players.black.toString() === req.user.id;
+    if (!userIsWhite && !userIsBlack) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a player in this game'
+      });
+    }
+
+    const userColor = userIsWhite ? 'white' : 'black';
+    if (game.currentTurn !== userColor) {
+      return res.status(400).json({
+        success: false,
+        message: 'Not your turn'
+      });
+    }
+
     const chess = new Chess(game.fen);
 
     let moveResult;
@@ -446,6 +533,7 @@ exports.makeBotMove = async (req, res) => {
       }
 
       await game.save();
+      notifyActiveGamesChanged(req.app.get('io'), game);
       
       if (game.players.white) {
         await game.populate('players.white', 'username rating');
@@ -475,11 +563,19 @@ exports.makeBotMove = async (req, res) => {
     
     const io = req.app.get('io');
     io.to(game._id.toString()).emit('game:timeout-warning-cleared');
+    if (game.status !== 'active') {
+      notifyActiveGamesChanged(io, game);
+    }
 
-    const thinkingTime = 1500 + Math.random() * 1000;
-    await new Promise(resolve => setTimeout(resolve, thinkingTime));
-
-    const botMoveData = simpleAI.getSmartMove(game.fen);
+    const startThink = Date.now();
+    const botMoveData = await getBestBotMove(game.fen, {
+      difficulty: game.botDifficulty,
+      playerRating: req.user.rating
+    });
+    const elapsed = Date.now() - startThink;
+    if (elapsed < 350) {
+      await new Promise(resolve => setTimeout(resolve, 350 - elapsed));
+    }
     
     if (!botMoveData) {
       game.status = 'completed';
@@ -527,7 +623,8 @@ exports.makeBotMove = async (req, res) => {
         game.endedAt = new Date();
 
         if (chess.isCheckmate()) {
-          game.result = (game.players.white && game.players.white.toString()) ? '1-0' : '0-1';
+          // Bot just delivered checkmate, so the human player lost
+          game.result = userIsWhite ? '0-1' : '1-0';
           
           await User.findByIdAndUpdate(req.user.id, {
             $inc: { losses: 1, gamesPlayed: 1, rating: -10 }
@@ -541,6 +638,10 @@ exports.makeBotMove = async (req, res) => {
       }
 
       await game.save();
+    }
+
+    if (game.status !== 'active') {
+      notifyActiveGamesChanged(io, game);
     }
 
     if (game.players.white) {
@@ -665,8 +766,24 @@ exports.abortGame = async (req, res) => {
     }
 
     game.status = 'abandoned';
+    game.result = 'aborted';
     game.endedAt = new Date();
     await game.save();
+
+    const io = req.app.get('io');
+    notifyActiveGamesChanged(io, game);
+    if (io) {
+      io.to(game._id.toString()).emit('game:aborted', {
+        gameId: game._id,
+        abortedBy: req.user.username,
+        message: `${req.user.username} aborted the game (no rating change).`,
+        game: {
+          status: game.status,
+          result: game.result,
+          endedAt: game.endedAt
+        }
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -713,6 +830,7 @@ exports.resignGame = async (req, res) => {
       game.result = userColor === 'white' ? '0-1' : '1-0';
       
       await game.save();
+      notifyActiveGamesChanged(req.app.get('io'), game);
       
       await User.findByIdAndUpdate(req.user.id, {
         $inc: { losses: 1, gamesPlayed: 1, rating: -5 }
@@ -765,6 +883,7 @@ exports.resignGame = async (req, res) => {
     // ============================================
     const io = req.app.get('io');
     if (io) {
+      notifyActiveGamesChanged(io, game);
       const resignationData = {
         gameId: game._id,
         resignedPlayer: userColor,
@@ -802,6 +921,69 @@ exports.resignGame = async (req, res) => {
     res.status(500).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+// @desc    Analyze a board position from a completed/abandoned game with Stockfish
+// @route   POST /api/game/:id/analyze
+// @access  Private
+exports.analyzeGamePosition = async (req, res) => {
+  try {
+    const { fen } = req.body;
+    if (!fen) {
+      return res.status(400).json({
+        success: false,
+        message: 'FEN string is required'
+      });
+    }
+
+    const game = await Game.findById(req.params.id);
+    if (!game) {
+      return res.status(404).json({
+        success: false,
+        message: 'Game not found'
+      });
+    }
+
+    const isPlayer =
+      (game.players.white && game.players.white.toString() === req.user.id) ||
+      (game.players.black && game.players.black.toString() === req.user.id);
+
+    if (!isPlayer) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a player in this game'
+      });
+    }
+
+    if (game.status === 'active') {
+      return res.status(400).json({
+        success: false,
+        message: 'Analysis is only available after the game ends'
+      });
+    }
+
+    try {
+      new Chess(fen);
+    } catch (_) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid FEN position'
+      });
+    }
+
+    const analysis = await analyzePosition(fen, { depth: 14, movetimeMs: 800 });
+
+    res.status(200).json({
+      success: true,
+      analysis
+    });
+  } catch (error) {
+    console.error('Analyze position error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Analysis failed'
     });
   }
 };
